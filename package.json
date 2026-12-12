@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node --test",
+    "check:readme": "node scripts/check-readme-commands.mjs",
     "demo": "node examples/demo.mjs",
     "demo:v2": "node examples/demo-v2.mjs",
     "sync": "node scripts/check-rules-sync.mjs",
