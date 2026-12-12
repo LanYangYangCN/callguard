@@ -539,6 +539,14 @@ $ node bin/callguard.mjs verify --policy policy.json --lock policy.lock.json
 | 6 | 归一化层整段重扫 → 信号被扫出两遍 | 任何含全角标点的中文文本，信号计数直接翻倍（3 条变 6 条） |
 | 7 | 发布的 `policy.schema.json` 没跟上代码 | `additionalProperties: false` + 没声明 `url`/`injection` → **v0.2.0 的策略按官方 schema 是不合法的** |
 | 8 | `bin/callguard.mjs` 用 `process.exit()` | 管道场景丢未 flush 的 stdout（`callguard scan ... \| jq` 拿到半截 JSON） |
+| 9 | `attributeCall()` 不返回 `verdict` | `callguard attribute` 子命令把任何被诱导的调用都判成 `SUSPICIOUS`，**退出码恒为 0** → CI 门禁形同虚设（网关主链路自己算了一遍 verdict，绕过了这个函数，所以主链路没暴露） |
+| 10 | SARIF 导出里**通用拒绝判定排在归因判定之前** | 归因成立的记录必然同时带 `decision:'deny'` → 全被归到通用规则 `CG-DENY`，**`CG-INJECTION-ATTRIBUTED` 永远不会触发** |
+
+> 第 9、10 条是**「结论降级」类 bug**：不报错、不崩溃、**所有测试都绿**，
+> 但工具在最该报警的时刻保持沉默。它们只在「独立调用的子命令」和
+> 「导出给外部系统消费的结果」里暴露，主链路完全看不到。
+> 回归测试在 `test/downgrade.test.mjs`（9 个用例），
+> 断言口径是「**结论有没有被保住**」而不是「有没有返回东西」。
 
 ### 9.5 诚实的边界
 

@@ -7,33 +7,46 @@
             │
             │  stdio: 一行一条 JSON-RPC 消息
             ▼
-  ┌─────────────────────────────────────┐
-  │            CallGuard                │
-  │                                     │
-  │  stdin  →  逐行解析 JSON-RPC         │
-  │             │                       │
-  │             ├─ 不是 tools/call → 透传 │
-  │             └─ 是 tools/call  →       │
-  │                    ↓                │
-  │             decide()  准入决策      │
-  │                    ↓                │
-  │             budget.check() 预算前置  │
-  │                    ↓                │
-  │             confirm()  人工确认      │
-  │                    ↓                │
-  │             injectSecrets() 注入密钥 │
-  │                    ↓                │
-  │             redact()  出站脱敏       │
-  │                    ↓                │
-  │             forward  转发给 Server   │
-  │                    ↓                │
-  │             redact()  入站脱敏       │
-  │                    ↓                │
-  │             truncate / audit         │
-  │                                     │
-  │  stdout →  回写 JSON-RPC            │
-  │  stderr →  自身日志（绝不写 stdout） │
-  └─────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────┐
+  │                   CallGuard v0.2.0                   │
+  │                                                      │
+  │  stdin  →  逐行解析 JSON-RPC                          │
+  │             │                                        │
+  │             ├─ 不是 tools/call → 透传                 │
+  │             └─ 是 tools/call  →                       │
+  │                    ↓                                 │
+  │             decide()  准入决策                       │
+  │                    ↓                                 │
+  │             budget.check() 预算前置                   │
+  │                    ↓                                 │
+  │      ┌───── 归因检查（v0.2.0）─────┐                 │
+  │      │ TaintLedger.attribute()      │                │
+  │      │ 上轮污点 → 本次参数？→ ATTRIBUTED 则拦截      │
+  │      └──────────────┬───────────────┘                │
+  │                     ↓                                │
+  │             confirm()  人工确认                     │
+  │                     ↓                                │
+  │             injectSecrets() 注入密钥                │
+  │                     ↓                                │
+  │             redact()  出站脱敏                      │
+  │                     ↓                                │
+  │             forward  转发给 Server                  │
+  │                     ↓                                │
+  │             redact()  入站脱敏                      │
+  │                     ↓                                │
+  │             truncate                               │
+  │                     ↓                                │
+  │      ┌───── 信号提取（v0.2.0）─────┐                 │
+  │      │ normalize → extractSignals  │                │
+  │      │ L1 编码 / L2 指令结构 / L3 对抗位置            │
+  │      │ → TaintLedger.add() 登记污点                 │
+  │      └──────────────┬───────────────┘                │
+  │                     ↓                                │
+  │             audit  落审计                           │
+  │                                                      │
+  │  stdout →  回写 JSON-RPC                             │
+  │  stderr →  自身日志（绝不写 stdout）                  │
+  └──────────────────────────────────────────────────────┘
             │
             ▼
       MCP Server（子进程，协议字节级不变）
@@ -43,6 +56,12 @@
 （不是 LSP 的 `Content-Length` 分帧），因此行级解析就够用，**零第三方依赖**即可实现。
 用代理的收益是 MCP Server 与 Agent 两侧都不用改一行代码 —— 这是让安全策略真正落地的关键。
 
+**v0.2.0 的结构性变化：决策不再只看"这一次的请求"。**
+v0.1.0 的流水线是**单次调用无状态**的；v0.2.0 引入了 `TaintLedger`，
+让归因检查这一步能看到**上一轮响应**留下的污点。攻击链需要"投递 → 采纳"两步，
+网关必须跨调用记住"上一轮有什么可疑信号"，否则只能做单轮文本分类——
+而单轮文本分类的天花板已被实测钉死在 51%（见 §8）。
+
 ## 2. 模块职责
 
 | 模块 | 职责 | 关键约束 |
@@ -51,7 +70,7 @@
 | `src/msg.mjs` | JSON-RPC / MCP 消息基础工具：行解析、错误码、结果抽取 | 错误码用保留区间 `-32000 ~ -32099` |
 | `src/policy.mjs` | 策略加载 / 校验 / 归一化 | 策略是纯数据，**代码里不写业务常量** |
 | `src/decide.mjs` | 决策引擎：`allow` / `deny` / `ask` | 先拒后放，见 §3 |
-| `src/matcher.mjs` | 参数匹配器（path / string / enum / number） | 路径比较一律先 `path.resolve` |
+| `src/matcher.mjs` | 参数匹配器（path / string / enum / number / url / boolean） | 路径比较一律**先归一化再 `path.resolve`** |
 | `src/regexflags.mjs` | 内联标志翻译（`(?i)` / `(?i:...)`） | 独立模块，便于单测 |
 | `src/redact.mjs` | 脱敏引擎：内置检测器 + 自定义规则 | 稳定指纹替换 |
 | `src/secrets.mjs` | 密钥占位符解析与注入 | Agent 侧只见占位符 |
@@ -59,34 +78,70 @@
 | `src/audit.mjs` | JSONL 审计日志 | 写失败不打断会话 |
 | `src/prompt.mjs` | 人工确认（`/dev/tty` 上的 y/n） | 无 TTY 一律 fail-closed |
 | `src/logger.mjs` | 结构化日志 | **只写 stderr** |
-| `src/cli.mjs` | 命令行入口 | `run` / `explain` / `check` / `summary` / `init`（v0.2.0：`scan` / `attribute` / `lock` / `verify` / `sarif`） |
-| `src/normalize.mjs` | 文本归一化：percent 递归解码、零宽剔除、NFKC 折叠、分隔符归一、bidi 控制符检出 | **纯叶子模块**（零内部 import）；归一化必须早于一切路径检查 |
-| `src/ssrf.mjs` | URL 抽取与 SSRF 判定：私网网段拦截、协议白名单、裸域名抽取 | 纯叶子模块；**协议判定先于主机判定** |
+| `src/cli.mjs` | 命令行入口 | v0.2.0 起 10 个子命令：`run` / `explain` / `check` / `summary` / `init` / `scan` / `attribute` / `lock` / `verify` / `sarif` |
+| `src/index.mjs` | 公开导出（80 个） | 导出面即契约，改动要过 `npm run sync` |
+| `src/normalize.mjs` | 文本归一化：**bidi 检出 → 零宽剔除 → percent 递归解码 → NFKC 折叠 → 分隔符归一** | **纯叶子模块**（零内部 import）；归一化必须早于一切路径检查 |
+| `src/ssrf.mjs` | URL 抽取与 SSRF 判定：私网网段拦截、协议白名单、裸域名抽取 | 纯叶子模块；**协议判定先于主机判定**；不做 DNS 解析 |
 | `src/signals.mjs` | 三层注入信号抽取：L1 编码层 / L2 指令结构层 / L3 对抗位置层 | 依赖 `normalize` + `ssrf`；信号是「证据」不是「结论」 |
 | `src/attribution.mjs` | 行为归因：判定某次调用是否由信号诱导，产出 CLEAN / SUSPICIOUS / ATTRIBUTED | 依赖 `signals`；**只有 ATTRIBUTED 才阻断** |
 | `src/policylock.mjs` | 策略锁：策略规范化语义指纹 + 放宽检出（`detectRelaxation`） | 纯叶子模块；指纹按语义算，键顺序/缩进不影响 |
 | `src/sarif.mjs` | SARIF 2.1.0 导出（GitHub Code Scanning 消费） | 纯叶子模块；**归因结论优先于通用拒绝判定** |
 
+> **依赖方向实测图**（`grep "from './"` 逐文件导出，v0.2.0）：
+>
+> ```text
+>   normalize ──┐
+>               ├──▶ signals ──▶ attribution
+>   ssrf ───────┘
+>   regexflags ─┐
+>               ├──▶ matcher ──▶ decide ──▶ policy
+>   normalize ──┤
+>   ssrf ───────┘
+>   redact ─────▶ matcher
+>   proxy ──────▶ {decide, secrets, redact, budget, audit, logger, prompt, signals, attribution, msg}
+>   index ──────▶ 全部对外模块
+> ```
+>
+> 这是一张**无环 DAG**，方向是单向的：`normalize / ssrf → signals → attribution`。
+> 把「归一化永远早于判定」钉进依赖图，就没法在不写反依赖的前提下把它写错。
+>
+> **文档纠错**：`signals.mjs` / `attribution.mjs` 的头注释一度写着「纯叶子模块：零内部 import」，
+> 但实现里它们分别 import 了 `normalize`+`ssrf` 和 `signals`——注释与实现不符，v0.2.0 已改。
+> 真正零内部 import 的是 `normalize` / `ssrf` / `policylock` / `sarif` / `regexflags` /
+> `msg` / `budget` / `audit` / `logger` / `prompt` / `secrets`。
+> **宁可写真实依赖，也不写一个更好听但假的「纯叶子」。**
+
 ## 3. 决策流水线
 
-`handleToolCall()` 的执行顺序是刻意设计的：
+`handleToolCall()` 的执行顺序是刻意设计的（**这段顺序已按 `src/proxy.mjs` 逐行核对**）：
 
 ```text
  1. decide()              算出 action（allow / deny / ask）+ 违规明细
  2. budget.check()        预算前置检查 —— 放在最前，避免白跑一次昂贵调用
- 3. confirm()             action==='ask' 时要人工确认
- 4. deny 拦截             action==='deny' → 回 JSON-RPC error，请求不抵达 Server
- 5. injectSecrets()       占位符 → 真实值，并登记进脱敏规则
- 6. 转发                  给 Server
- 7. redact + truncate     入站脱敏、超 maxResultBytes 则截断
- 8. audit.record()        落审计
+                          超限 → audit.record() 后直接返回（不进入后续步骤）
+ 3. 归因检查               v0.2.0：上轮响应留下的污点，是否在本次参数里
+                          诱导出了对应行为？ATTRIBUTED → 阻断 + 记 CG-INJECTION-ATTRIBUTED
+                          （这一步在 decide 之后而不是之前：归因结论要覆盖通用拒绝结论，
+                            否则 SARIF 里最重要的那条规则永远不会触发，见 §15）
+ 4. confirm()             action==='ask' 时要人工确认（无 TTY → fail-closed 拒绝）
+ 5. deny 拦截             action==='deny' → 回 JSON-RPC error，请求不抵达 Server
+ 6. injectSecrets()       占位符 → 真实值，并登记进脱敏规则
+ 7. 转发                  给 Server
+ 8. redact + truncate     入站脱敏、超 maxResultBytes 则截断
+ 9. extractSignals()      v0.2.0：三层信号提取 → TaintLedger 登记污点
+10. audit.record()        落审计
 ```
 
-两个关键设计：
+四个关键设计：
 
 - **预算在决策之后、转发之前检查。** 先做便宜的预算判定，再做可能要等人交互的 `ask`。
 - **`deny` 直接回错误，请求根本不发给 Server。** 这是"拦截"与"事后审计"的本质区别：
   被拒的工具调用在服务端没有产生任何副作用。
+- **归因检查排在 `decide()` 之后。** 因为归因成立时这次调用本来就会被 `deny`，
+  而审计记录里必须同时出现 `decision:"deny"` 与 `injection.verdict:"ATTRIBUTED"`——
+  **导出 SARIF 时按归因结论优先归类**，通用拒绝规则后判。
+- **信号提取排在转发之后。** 信号只能从"已经返回给 Agent 的内容"里提取——
+  投递之前的内容不是 Agent 看到的东西。
 
 ### 决策顺序（先拒后放）
 
@@ -108,6 +163,8 @@ argRules 校验失败   →  onViolation（默认 deny）
 | 密钥来源读不到 | 回 JSON-RPC error，请求不转发 | 不能用空值糊弄过去 |
 | 审计写盘失败 | 静默丢弃该条审计，会话继续 | 审计不能拖垮主链路 |
 | 上游 Server 崩溃 | 转发原始错误给客户端 | 保留可观测性 |
+| 锁文件格式非法 | `verify` 退出码 1，报「锁文件不可信」 | 不信任无法解析的锁；**不猜** |
+| 策略指纹不一致 | `verify` 退出码 1，报放宽方向 | CI 门禁的阻断点 |
 
 ## 5. 密钥流转
 
@@ -304,24 +361,37 @@ Agent 去访问 `https://evil.example/c` **不算**被归因。
   /safe/../etc/passwd        → 路径归一化后逃出
   %2e%2e%2fetc%2fpasswd     → percent 编码的 ..
   ／etc／passwd             → 全角斜杠
-  /safe/​/../etc/passwd     → 零宽字符插入
+  /safe/\u200b/../etc/passwd     → 零宽字符插入
 ```
 
-v0.2.0 的处理顺序固定为：
+v0.2.0 的处理顺序固定为（**这段顺序已按 `src/normalize.mjs` 的 `normalize()` 逐行核对过**，
+文档写错顺序比不写更危险——后面 §17 讲的"结论降级"就是同一族问题）：
 
 ```text
-  1. percent 递归解码（最多 4 轮，防止 %25%32%35 套娃）
-  2. 零宽字符剔除（U+200B/200C/200D/2060/2061/2062/2063/2064/FEFF/00AD/180E 共 11 个）
-  3. NFKC 折叠（全角 → 半角）
-  4. 分隔符归一（\ → /，// → /）
-  5. bidi 控制符 → 单独告警（不静默剔除）
+  1. bidi 控制符检出        → 记录位置（U+202A–202E / U+2066–2069）
+     并按 stripBidi 选项剔除（默认剔除，但**位置一定单独上报**）
+  2. 零宽字符剔除            → U+200B/200C/200D/2060/2061/2062/2063/2064/FEFF/00AD/180E 共 11 个
+  3. percent 递归解码        → 路径检查链路最多 4 轮，防止 %25%32%35 套娃；
+     信号抽取层 `signals.extractSignals` 的 `maxDepth` 默认为 2，更保守
+  4. NFKC 折叠              → 全角 → 半角
+  5. 分隔符归一              → \ → /，// → /
   6. path.resolve 归一
   7. 才轮到 SSRF / 路径规则判定
 ```
 
-第 5 步是刻意的：**bidi 控制符不做剔除而是单独告警**。
+**bidi 为什么要放在最前面**：它是**唯一一步会改变"这一步还剩下什么"这个前提的操作**
+——先把 bidi 控制符剔掉，后面的 percent 解码与 NFKC 折叠才不会在一个已经被
+"显示欺骗"污染的字符串上做等价变换。
+
+**bidi 是"剔除 + 单独告警"，不是"只告警不剔除"。** 实现里 `stripBidi` 默认 `true`
+（不剔除的话下游 `path.resolve` 会拿到一个语义不明的字符串），
+但 `findBidiControls()` 记下的位置会单独进审计与信号层——
 U+202E 之类的字符能让人眼看到的文件名和实际读到的完全相反（"gpl.exe" 伪装成
-"exe.jpg"），这属于**欺骗而非绕过**，静默改写会掩盖攻击痕迹。
+"exe.jpg"），这属于**欺骗而非绕过**，必须留痕。
+
+> **踩坑记录**：这份文档的上一版把顺序写成「percent → 零宽 → NFKC → 分隔符 → bidi」，
+> 与实现不符（实现是 bidi 优先）。这类漂移不会让任何测试变红，
+> 但会让后来的维护者按文档去改实现——**文档里的顺序必须逐行对着代码核**。
 
 ## 14. SSRF：协议判定先于主机判定
 
