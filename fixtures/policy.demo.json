@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "defaultAction": "deny",
+  "tools": {
+    "read_file": {
+      "action": "allow",
+      "note": "只允许读工作区内的文件",
+      "argRules": {
+        "path": { "type": "path", "within": ["${workspace}"], "required": true }
+      },
+      "maxResultBytes": 4096
+    },
+    "echo": {
+      "action": "allow",
+      "note": "回显类工具允许，但输出仍然脱敏"
+    },
+    "run_command": {
+      "action": "ask",
+      "note": "执行类命令需要人工确认",
+      "denyPatterns": ["(?i)rm\\s+-rf\\s+/", "(?i)curl[^|]*\\|\\s*(ba)?sh"],
+      "argRules": {
+        "cmd": { "type": "string", "maxLength": 2000 }
+      }
+    },
+    "danger_tool": {
+      "action": "deny",
+      "hide": true,
+      "note": "危险工具：拒绝执行并从 tools/list 里隐藏"
+    }
+  },
+  "redact": {
+    "mode": "both",
+    "patterns": [{ "name": "internal_token", "re": "INTERNAL-[A-Za-z0-9]{8,}" }]
+  },
+  "secrets": {
+    "demo_token": { "env": "CALLGUARD_DEMO_TOKEN" }
+  },
+  "budget": {
+    "maxCalls": 50,
+    "maxResultBytes": 8192,
+    "maxTotalResultBytes": 262144
+  },
+  "audit": {
+    "includeArgs": true,
+    "includeResultPreview": false
+  }
+}

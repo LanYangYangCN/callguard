@@ -1,0 +1,149 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/callguard/callguard/policy.schema.json",
+  "title": "CallGuard Policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "defaultAction": {
+      "type": "string",
+      "enum": ["allow", "deny", "ask"],
+      "default": "deny",
+      "description": "策略里没有显式配置的工具，默认怎么处理"
+    },
+    "secretsBaseDir": {
+      "type": "string",
+      "description": "secret 里 file 路径的相对基准目录，默认为策略文件所在目录"
+    },
+    "denyPatterns": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "全局禁止模式，命中任意字符串参数即拒绝"
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/definitions/toolRule" },
+      "description": "按工具名配置的规则"
+    },
+    "redact": { "$ref": "#/definitions/redact" },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/definitions/secret" },
+      "description": "密钥来源；Agent 侧只见占位符 {{secret:NAME}}"
+    },
+    "budget": { "$ref": "#/definitions/budget" },
+    "audit": { "$ref": "#/definitions/audit" }
+  },
+  "definitions": {
+    "toolRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": { "type": "string", "enum": ["allow", "deny", "ask"] },
+        "onViolation": {
+          "type": "string",
+          "enum": ["allow", "deny", "ask"],
+          "default": "deny",
+          "description": "参数校验失败时的动作"
+        },
+        "argRules": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/argRule" }
+        },
+        "denyPatterns": { "type": "array", "items": { "type": "string" } },
+        "hide": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否从 tools/list 结果里隐藏该工具"
+        },
+        "maxResultBytes": { "type": "integer", "minimum": 0 },
+        "note": { "type": "string" }
+      }
+    },
+    "argRule": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "type": { "type": "string", "enum": ["path", "string", "enum", "number", "boolean"] },
+        "required": { "type": "boolean" },
+        "nullable": { "type": "boolean" },
+        "within": { "type": "array", "items": { "type": "string" } },
+        "outside": { "type": "array", "items": { "type": "string" } },
+        "equals": {},
+        "notEquals": {},
+        "contains": { "type": "array", "items": { "type": "string" } },
+        "notContains": { "type": "array", "items": { "type": "string" } },
+        "matches": { "type": "array", "items": { "type": "string" } },
+        "notMatches": { "type": "array", "items": { "type": "string" } },
+        "flags": { "type": "string" },
+        "maxLength": { "type": "integer", "minimum": 0 },
+        "minLength": { "type": "integer", "minimum": 0 },
+        "values": { "type": "array" },
+        "min": { "type": "number" },
+        "max": { "type": "number" }
+      }
+    },
+    "redact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["args", "result", "both"],
+          "default": "both"
+        },
+        "disabled": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "关闭内置检测器"
+        },
+        "patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["re"],
+            "properties": {
+              "name": { "type": "string" },
+              "re": { "type": "string" },
+              "flags": { "type": "string" },
+              "group": { "type": "integer" },
+              "replacement": { "type": "string" }
+            }
+          }
+        },
+        "replacements": { "type": "object" }
+      }
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "env": { "type": "string" },
+        "file": { "type": "string" },
+        "literal": { "type": "string" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxCalls": { "type": "integer", "minimum": 1 },
+        "maxArgsBytes": { "type": "integer", "minimum": 1 },
+        "maxResultBytes": { "type": "integer", "minimum": 1 },
+        "maxTotalResultBytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "includeArgs": { "type": "boolean" },
+        "includeResultPreview": { "type": "boolean" },
+        "maxPreviewBytes": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
