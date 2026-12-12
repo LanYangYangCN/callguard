@@ -118,10 +118,28 @@ function actionOf(cmd) {
   return '';
 }
 
-/** 命令引用的文件是否都在目录里存在。 */
+/** 取命令的**入口脚本**（node 后面的第一个文件），不是数据输入。 */
+function entryScriptOf(cmd) {
+  const m = cmd.match(/^node (\S+)/);
+  if (!m) return null;
+  const file = m[1];
+  if (file.startsWith('--')) return null;
+  return file;
+}
+
+/**
+ * 命令引用的**数据输入**文件是否都在目录里存在。
+ *
+ * 刻意**排除入口脚本**：入口脚本不存在说明 README 指向了一个不存在的文件，
+ * 这是**文档错误**（应按崩溃处理），不是「示例需自备输入」。
+ * 曾经把 `node examples/typo.mjs` 误判成「需自备输入」而放过，
+ * 让体检脚本给出了假绿灯。
+ */
 function missingInputs(dir, cmd) {
+  const entry = entryScriptOf(cmd);
   const missing = [];
   for (const f of fileArgsOf(cmd)) {
+    if (f === entry) continue; // 入口脚本单独判定
     if (f.startsWith('$') || f.startsWith('~') || f.startsWith('/')) continue;
     if (!existsSync(join(dir, f))) missing.push(f);
   }
@@ -152,7 +170,8 @@ function runIn(dir, cmd) {
   const file = m[1];
   const rest = m[2] ? m[2].split(/\s+/) : [];
   if (!file.startsWith('--') && !existsSync(join(dir, file))) {
-    return { kind: 'missing', why: `文件不存在：${file}` };
+    // 入口脚本不存在 = README 指向了不存在的文件 → 文档错误，按崩溃处理
+    return { kind: 'crash', why: `README 指向的入口脚本不存在：${file}` };
   }
   const r = spawnSync('node', [file, ...rest], opts);
   if (r.error && r.error.code === 'ETIMEDOUT') return { kind: 'skip', why: '超时，疑似长驻' };
