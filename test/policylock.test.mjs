@@ -190,3 +190,74 @@ test('锁文件载荷不含时间戳与机器相关信息', async (t) => {
     assert.equal(lockA.fingerprint, lockB.fingerprint);
   });
 });
+
+/**
+ * 参数级 url 规则（argRules 里 type:'url'）的放宽检测。
+ *
+ * v0.2.0 实测发现的漏网之鱼：参数级 url 规则在 matcher 里是
+ * `{ ...policy.url, ...rule }` —— **整体覆盖**策略级 url 段，
+ * 所以参数级放宽同样是在放宽 SSRF 防护，而策略级检测完全看不见。
+ */
+test('参数级 url 规则的放宽必须被判出方向', async (t) => {
+  function withArgRule(rule) {
+    const p = normalizePolicy({
+      version: 1,
+      defaultAction: 'deny',
+      url: { allowedSchemes: ['https'], deniedHosts: ['evil.com'], allowPrivate: false },
+      tools: { fetch: { action: 'allow', argRules: { u: rule } } },
+    });
+    return canonicalizePolicy(p);
+  }
+
+  const BASE_RULE = { type: 'url', allowedSchemes: ['https'], allowPrivate: false };
+
+  await t.test('参数级新增协议 = 放宽', () => {
+    const r = detectRelaxation(
+      withArgRule(BASE_RULE),
+      withArgRule({ ...BASE_RULE, allowedSchemes: ['http', 'https'] }),
+    );
+    assert.ok(
+      r.some((x) => x.includes('参数 u') && x.includes('协议白名单')),
+      JSON.stringify(r),
+    );
+  });
+
+  await t.test('参数级打开 allowPrivate = 放宽', () => {
+    const r = detectRelaxation(
+      withArgRule(BASE_RULE),
+      withArgRule({ ...BASE_RULE, allowPrivate: true }),
+    );
+    assert.ok(
+      r.some((x) => x.includes('参数 u') && x.includes('allowPrivate')),
+      JSON.stringify(r),
+    );
+  });
+
+  await t.test('参数级 type: url → string = 放宽（悄悄取消该参数的 SSRF 校验）', () => {
+    const r = detectRelaxation(withArgRule(BASE_RULE), withArgRule({ type: 'string' }));
+    assert.ok(
+      r.some((x) => x.includes('参数 u') && x.includes('校验被移除')),
+      JSON.stringify(r),
+    );
+  });
+
+  await t.test('参数级收紧（协议集变小）= 不报放宽', () => {
+    const r = detectRelaxation(
+      withArgRule({ ...BASE_RULE, allowedSchemes: ['http', 'https'] }),
+      withArgRule(BASE_RULE),
+    );
+    assert.deepEqual(r, [], JSON.stringify(r));
+  });
+
+  await t.test('参数级新增 url 规则 = 收紧，不报放宽', () => {
+    const before = canonicalizePolicy(
+      normalizePolicy({
+        version: 1,
+        defaultAction: 'deny',
+        tools: { fetch: { action: 'allow', argRules: { u: { type: 'string' } } } },
+      }),
+    );
+    const r = detectRelaxation(before, withArgRule(BASE_RULE));
+    assert.deepEqual(r, [], JSON.stringify(r));
+  });
+});

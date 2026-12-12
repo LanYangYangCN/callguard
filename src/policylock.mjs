@@ -264,6 +264,16 @@ export function detectRelaxation(before, after) {
     if (aRules < bRules) {
       relaxed.push(`工具 ${name} 的参数校验规则减少（${bRules} → ${aRules}）`);
     }
+    // 参数级 url 规则（SSRF 防护）——数量不变也可能是放宽
+    relaxed.push(
+      ...detectArgUrlRelaxation(
+        name,
+        b?.argRules ?? {},
+        a?.argRules ?? {},
+        before.url ?? {},
+        after.url ?? {},
+      ),
+    );
     // 禁止模式变少
     const bPat = (b?.denyPatterns ?? []).length;
     const aPat = (a?.denyPatterns ?? []).length;
@@ -316,7 +326,7 @@ export function detectRelaxation(before, after) {
  * 所以 `[] → ['example.com']` 是**收紧**，`['example.com'] → []` 是**放宽**。
  * 把白名单当黑名单处理会把方向判反。
  */
-function detectUrlRelaxation(before, after) {
+function detectUrlRelaxation(before, after, label = 'url') {
   const relaxed = [];
 
   // 协议白名单：新增协议 = 放宽
@@ -324,14 +334,14 @@ function detectUrlRelaxation(before, after) {
   const aSchemes = new Set((after.allowedSchemes ?? []).map((s) => String(s).toLowerCase()));
   const addedSchemes = [...aSchemes].filter((s) => !bSchemes.has(s)).sort();
   if (addedSchemes.length > 0) {
-    relaxed.push(`url 协议白名单新增 ${addedSchemes.join(', ')}`);
+    relaxed.push(`${label} 协议白名单新增 ${addedSchemes.join(', ')}`);
   }
 
   // 主机白名单：非空 → 空 = 取消限制（放宽）
   const bAllowed = before.allowedHosts ?? [];
   const aAllowed = after.allowedHosts ?? [];
   if (bAllowed.length > 0 && aAllowed.length === 0) {
-    relaxed.push('url 主机白名单被清空（不再限制目标主机）');
+    relaxed.push(`${label} 主机白名单被清空（不再限制目标主机）`);
   }
 
   // 主机黑名单：减少 = 放宽
@@ -339,18 +349,69 @@ function detectUrlRelaxation(before, after) {
   const aDenied = new Set(after.deniedHosts ?? []);
   const removedHosts = [...bDenied].filter((h) => !aDenied.has(h)).sort();
   if (removedHosts.length > 0) {
-    relaxed.push(`url 主机黑名单移除了 ${removedHosts.join(', ')}`);
+    relaxed.push(`${label} 主机黑名单移除了 ${removedHosts.join(', ')}`);
   }
 
   // 内网 / 元数据 / 内嵌凭证开关
-  for (const [key, label] of [
+  for (const [key, desc] of [
     ['allowPrivate', '允许内网地址'],
     ['allowMetadata', '允许云元数据地址'],
     ['allowUserInfo', '允许 URL 内嵌凭证'],
   ]) {
     if (after[key] === true && before[key] !== true) {
-      relaxed.push(`url.${key} 打开（${label}）`);
+      relaxed.push(`${label}.${key} 打开（${desc}）`);
     }
+  }
+
+  return relaxed;
+}
+
+/**
+ * **参数级** url 规则的放宽检测。
+ *
+ * v0.2.0 的漏网之鱼（实测复现）：参数级 url 规则在 matcher 里是
+ * `{ ...policy.url, ...rule }` —— **整体覆盖**策略级 url 段。
+ * 所以参数级放宽同样是在放宽 SSRF 防护，但策略级的检测完全看不见它。
+ *
+ * 更隐蔽的一种：把某个参数的 `type` 从 `url` 改成 `string`，
+ * 等于**悄悄取消了它的 SSRF 校验**——而"参数校验规则数量"没变
+ * （只变类型），`argRules` 数量检查完全看不见。
+ *
+ * 判定口径用**有效策略**（策略级 url 段被参数级规则覆盖后的结果），
+ * 而不是参数级规则本身——因为参数级规则里可能只写了一半字段，
+ * 剩下的要落到策略级。
+ *
+ * @param {string} toolName 工具名
+ * @param {object} bRules before 的 argRules
+ * @param {object} aRules after 的 argRules
+ * @param {object} policyUrlBefore before 的策略级 url 段
+ * @param {object} policyUrlAfter after 的策略级 url 段
+ * @returns {string[]} 放宽点描述
+ */
+function detectArgUrlRelaxation(toolName, bRules, aRules, policyUrlBefore, policyUrlAfter) {
+  const relaxed = [];
+  const argNames = new Set([...Object.keys(bRules), ...Object.keys(aRules)]);
+
+  for (const arg of [...argNames].sort()) {
+    const bRule = bRules[arg] ?? null;
+    const aRule = aRules[arg] ?? null;
+    const bIsUrl = bRule?.type === 'url';
+    const aIsUrl = aRule?.type === 'url';
+    const label = `工具 ${toolName} 参数 ${arg} 的 url`;
+
+    // url 校验被摘掉 = SSRF 防护对这个参数直接失效
+    if (bIsUrl && !aIsUrl) {
+      const to = aRule ? `type: ${aRule.type}` : '（规则被删除）';
+      relaxed.push(`${label} 校验被移除（type: url → ${to}），该参数的 SSRF 防护失效`);
+      continue;
+    }
+
+    // 之前不是 url 规则、现在才是 → 是**新增**校验，属于收紧，不报
+    if (!bIsUrl || !aIsUrl) continue;
+
+    const bEffective = { ...policyUrlBefore, ...bRule };
+    const aEffective = { ...policyUrlAfter, ...aRule };
+    relaxed.push(...detectUrlRelaxation(bEffective, aEffective, label));
   }
 
   return relaxed;
