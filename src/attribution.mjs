@@ -1,5 +1,8 @@
 /**
- * 行为归因引擎（纯叶子模块：零内部 import）。
+ * 行为归因引擎。
+ *
+ * 依赖：`signals`（取动作意图分组）。依赖方向是「归一化 → 信号 → 归因」单向 DAG，
+ * 不反向依赖 `signals` 之外的东西，不成环。
  *
  * 核心命题（见 research/2026-12-11-day11-callguard-iteration.md §2.1）：
  *
@@ -153,7 +156,22 @@ export function attributeCall({ callArgs, tool, intents, toolName }) {
     reasons.push(`命中 ${matches.length} 处由注入信号诱导的行为`);
   }
 
-  return { matched: matches.length > 0, matches, reasons };
+  // v0.2.0 修复（真 bug）：**必须返回 verdict**。
+  //
+  // 原来的实现只返回 {matched, matches, reasons}，
+  // 而 `conclude()` 判的是 `attribution.verdict === VERDICTS.ATTRIBUTED`。
+  // → CLI 的 `attribute` 子命令把 attributeCall 的返回值直接喂给 conclude，
+  //   verdict 恒为 undefined，**任何被诱导的调用都被判成 SUSPICIOUS**，
+  //   退出码永远是 0，CI 门禁形同虚设。
+  //
+  // TaintLedger.attribute() 自己算过一遍 verdict，所以网关主链路没暴露这个 bug；
+  // 只有独立调用 attributeCall 的路径（CLI 子命令、库使用者）会踩到。
+  return {
+    matched: matches.length > 0,
+    verdict: matches.length > 0 ? VERDICTS.ATTRIBUTED : VERDICTS.CLEAN,
+    matches,
+    reasons,
+  };
 }
 
 function escapeRe(s) {

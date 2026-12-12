@@ -11,7 +11,7 @@ import { attributeCall, conclude, VERDICTS } from '../src/attribution.mjs';
 import { buildSarif, auditToFindings, serializeSarif } from '../src/sarif.mjs';
 import { buildLock, verifyLock, policyFingerprint } from '../src/policylock.mjs';
 
-const USAGE = `callguard —— MCP 工具调用策略网关
+export const USAGE = `callguard —— MCP 工具调用策略网关
 
 用法：
   callguard run   --policy <file> [选项] -- <server> [args...]   以网关身份启动 MCP Server

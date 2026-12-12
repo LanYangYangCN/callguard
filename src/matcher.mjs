@@ -368,7 +368,7 @@ export function checkArg(value, rule, ctx) {
       return { ok: problems.length === 0, violations: problems, notes };
     }
     case 'url': {
-      const { problems, notes } = checkUrlValue(value, rule);
+      const { problems, notes } = checkUrlValue(value, rule, ctx);
       return { ok: problems.length === 0, violations: problems, notes };
     }
     case 'enum': {

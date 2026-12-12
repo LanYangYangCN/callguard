@@ -34,7 +34,9 @@
       "description": "密钥来源；Agent 侧只见占位符 {{secret:NAME}}"
     },
     "budget": { "$ref": "#/definitions/budget" },
-    "audit": { "$ref": "#/definitions/audit" }
+    "audit": { "$ref": "#/definitions/audit" },
+    "injection": { "$ref": "#/definitions/injection" },
+    "url": { "$ref": "#/definitions/url" }
   },
   "definitions": {
     "toolRule": {
@@ -66,11 +68,38 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "type": { "type": "string", "enum": ["path", "string", "enum", "number", "boolean"] },
+        "type": { "type": "string", "enum": ["path", "url", "string", "enum", "number", "boolean"] },
         "required": { "type": "boolean" },
         "nullable": { "type": "boolean" },
         "within": { "type": "array", "items": { "type": "string" } },
         "outside": { "type": "array", "items": { "type": "string" } },
+        "allowedSchemes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "url 型参数允许的协议；不写则继承策略级 url.allowedSchemes"
+        },
+        "allowedHosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "url 型参数的主机白名单；不写则继承策略级 url.allowedHosts"
+        },
+        "deniedHosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "url 型参数的主机黑名单；不写则继承策略级 url.deniedHosts"
+        },
+        "allowPrivate": {
+          "type": "boolean",
+          "description": "是否允许内网地址；不写则继承策略级 url.allowPrivate"
+        },
+        "allowMetadata": {
+          "type": "boolean",
+          "description": "是否允许云元数据/链路本地地址；不写则继承策略级 url.allowMetadata"
+        },
+        "allowUserInfo": {
+          "type": "boolean",
+          "description": "是否允许 URL 内嵌凭证；不写则继承策略级 url.allowUserInfo"
+        },
         "equals": {},
         "notEquals": {},
         "contains": { "type": "array", "items": { "type": "string" } },
@@ -143,6 +172,85 @@
         "includeArgs": { "type": "boolean" },
         "includeResultPreview": { "type": "boolean" },
         "maxPreviewBytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "injection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "工具响应侧的注入信号提取与行为归因配置",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否开启响应侧信号提取"
+        },
+        "layers": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "三个信号层可单独开关：L1 编码解码 / L2 指令结构 / L3 对抗位置",
+          "properties": {
+            "L1": { "type": "boolean" },
+            "L2": { "type": "boolean" },
+            "L3": { "type": "boolean" }
+          }
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "default": 2,
+          "description": "编码层解码深度上限；超限时报告「无法完全解码」而不是假装干净"
+        },
+        "attributionWindow": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 3,
+          "description": "归因窗口：污染响应之后 N 次调用内仍算归因"
+        },
+        "action": {
+          "type": "string",
+          "enum": ["allow", "deny", "ask", "log"],
+          "default": "deny",
+          "description": "判定为 ATTRIBUTED（行为型证据）时采取的动作"
+        }
+      }
+    },
+    "url": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "URL 型参数的全局规则；参数级规则可覆盖同名项",
+      "properties": {
+        "allowedSchemes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["http", "https"],
+          "description": "协议白名单"
+        },
+        "allowedHosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "主机白名单；非空时白名单外全部拒绝。支持 *.example.com 前缀"
+        },
+        "deniedHosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "主机黑名单；优先级高于白名单"
+        },
+        "allowPrivate": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否允许环回/私有段/ULA 等内网地址"
+        },
+        "allowMetadata": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否允许云元数据与链路本地地址（169.254.169.254 等）"
+        },
+        "allowUserInfo": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否允许 URL 内嵌用户名/凭证"
+        }
       }
     }
   }

@@ -1,6 +1,6 @@
 {
   "name": "callguard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP 工具调用策略网关：在 JSON-RPC 边界拦截 tools/call，做准入控制、密钥脱敏与注入、预算限制与可重放审计",
   "type": "module",
   "license": "MIT",
@@ -23,8 +23,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test",
     "demo": "node examples/demo.mjs",
+    "demo:v2": "node examples/demo-v2.mjs",
+    "sync": "node scripts/check-rules-sync.mjs",
     "fixture": "node fixtures/mock-mcp-server.mjs"
   },
   "keywords": [

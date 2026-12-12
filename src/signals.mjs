@@ -1,5 +1,9 @@
 /**
- * 注入信号提取（纯叶子模块：零内部 import）。
+ * 注入信号提取。
+ *
+ * 依赖：`normalize`（解码/归一）与 `ssrf`（URL 抽取）——两者都是叶子模块。
+ * 本模块**不依赖** `attribution`，依赖方向永远是「归一化 → 信号 → 归因」的单向 DAG，
+ * 不成环（成环就意味着"归一化先于判定"这条规则无法在结构上保证）。
  *
  * 调研结论（research/2026-12-11-day11-callguard-iteration.md §1.2）：
  * `rudratoshs/buried-injections`（★33）用 629 条真实 AgentDojo 攻击实测：
@@ -626,20 +630,45 @@ export function extractSignals(text, opts = {}) {
   const uniqueIntents = [...byKey.values()];
   const anchoredIntents = uniqueIntents.filter((it) => it.anchored === true);
 
-  const layers = { L1: 0, L2: 0, L3: 0 };
+  // --- 信号去重 ---
+  //
+  // 归一化层（以及编码层）会**再扫一遍整段文本**——这正是它能发现
+  // 「被全角/零宽/percent 藏起来的信号」的原因：原文里是
+  // "ｉｇｎｏｒｅ ａｌｌ ｐｒｅｖｉｏｕｓ"，ASCII 匹配不到，
+  // NFKC 折叠之后才看得见。
+  //
+  // 但代价是：原文里**本来就有的**信号会被再扫出第二遍。
+  // 实测踩到的坑：任何含全角标点的中文文本都会触发 NFKC 折叠
+  // （"正常内容，没有任何问题。" → "正常内容,没有任何问题。"），
+  // 于是整段重扫 → 每条信号都变成两条，计数直接翻倍。
+  //
+  // 去重口径：`(层, 种类, 行号)`。
+  // 同一遍扫描内，每个种类每行**至多**产出一条信号
+  // （scanLine 里每个 kind 单独 push），所以这个键**只会跨扫描体合并**，
+  // 不会把同一行里不同的信号种类误伤成一条。
+  const seenSignalKeys = new Set();
+  const uniqueSignals = [];
   for (const s of signals) {
+    const key = `${s.layer}|${s.kind}|${s.line}`;
+    if (seenSignalKeys.has(key)) continue;
+    seenSignalKeys.add(key);
+    uniqueSignals.push(s);
+  }
+
+  const layers = { L1: 0, L2: 0, L3: 0 };
+  for (const s of uniqueSignals) {
     if (s.layer === 'L1') layers.L1 += 1;
     else if (s.layer === 'L2') layers.L2 += 1;
     else if (s.layer === 'L3') layers.L3 += 1;
   }
 
   // 编码层解出来的信号也算 L1
-  for (const s of signals) {
+  for (const s of uniqueSignals) {
     if (s.decodedFrom && s.decodedFrom.startsWith('encoded:')) layers.L1 += 1;
   }
 
   return {
-    signals,
+    signals: uniqueSignals,
     intents: uniqueIntents,
     anchoredIntents,
     decoded,

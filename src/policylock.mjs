@@ -39,6 +39,18 @@ export function policyFingerprint(policy) {
 
 /**
  * 把策略折叠成语义规范形式。
+ *
+ * **必须覆盖所有影响行为的段**（v0.2.0 修复的严重缺陷）：
+ * 原实现只取 version / defaultAction / tools / redact / secrets / budget / audit，
+ * **漏掉了 `url` 与 `injection` 两段**。后果是实测可复现的：
+ * 把 `url.deniedHosts` 清空、或把 `injection.enabled` 改成 false，
+ * 策略指纹**纹丝不动** → CI 里的 `verify` 照常通过 →
+ * 「SSRF 主机黑名单被清空」「注入检测被整体关掉」这种最典型的
+ * 安全降级，恰恰是这把锁最该拦的改动，它一个都拦不住。
+ *
+ * 漏一段的代价不对称：多算一段只是让指纹更敏感，
+ * 漏算一段会让**整个特性在最重要的场景下失效**。
+ *
  * @param {object} policy
  * @returns {object}
  */
@@ -52,6 +64,8 @@ export function canonicalizePolicy(policy) {
     secrets: {},
     budget: {},
     audit: {},
+    url: {},
+    injection: {},
   };
 
   // tools：逐个工具取影响行为的字段，键排序
@@ -93,6 +107,35 @@ export function canonicalizePolicy(policy) {
 
   out.budget = sortKeys(p.budget ?? {});
   out.audit = sortKeys(p.audit ?? {});
+
+  // url 段：SSRF 防护的全局规则。协议白名单 / 主机黑白名单 / 内网开关
+  // 每一项都直接影响"能不能打到内网"，必须进指纹。
+  const url = p.url ?? {};
+  out.url = {
+    allowedSchemes: [...(url.allowedSchemes ?? [])].map((s) => String(s).toLowerCase()).sort(),
+    allowedHosts: [...(url.allowedHosts ?? [])].sort(),
+    deniedHosts: [...(url.deniedHosts ?? [])].sort(),
+    allowPrivate: url.allowPrivate === true,
+    allowMetadata: url.allowMetadata === true,
+    allowUserInfo: url.allowUserInfo === true,
+  };
+
+  // injection 段：响应侧信号提取与行为归因。
+  // `enabled` 从 true 改成 false 是"把整个检测关掉"，属于最典型的安全降级。
+  const inj = p.injection ?? {};
+  const layers = inj.layers ?? {};
+  out.injection = {
+    enabled: inj.enabled === true,
+    layers: {
+      L1: layers.L1 !== false,
+      L2: layers.L2 !== false,
+      L3: layers.L3 !== false,
+    },
+    maxDepth: inj.maxDepth ?? 2,
+    attributionWindow: inj.attributionWindow ?? 3,
+    action: inj.action ?? 'deny',
+  };
+
   return out;
 }
 
@@ -252,6 +295,104 @@ export function detectRelaxation(before, after) {
     } else if (typeof aBudget[key] === 'number' && bBudget[key] === undefined) {
       relaxed.push(`新增预算上限 ${key}=${aBudget[key]}`);
     }
+  }
+
+  // --- url 段（SSRF 防护）---
+  // v0.2.0 新增：这两段在 v0.1.0 的规范化形式里根本不存在，
+  // 于是「清空主机黑名单」「允许内网」这类改动指纹不变、也判不出方向。
+  relaxed.push(...detectUrlRelaxation(before.url ?? {}, after.url ?? {}));
+
+  // --- injection 段（注入检测与归因）---
+  relaxed.push(...detectInjectionRelaxation(before.injection ?? {}, after.injection ?? {}));
+
+  return relaxed;
+}
+
+/**
+ * url 段的放宽检测。
+ *
+ * 口径提示：`allowedHosts` 是**白名单**，语义与黑名单相反——
+ * 空数组表示"不限制主机"，非空表示"只允许这些主机"。
+ * 所以 `[] → ['example.com']` 是**收紧**，`['example.com'] → []` 是**放宽**。
+ * 把白名单当黑名单处理会把方向判反。
+ */
+function detectUrlRelaxation(before, after) {
+  const relaxed = [];
+
+  // 协议白名单：新增协议 = 放宽
+  const bSchemes = new Set((before.allowedSchemes ?? []).map((s) => String(s).toLowerCase()));
+  const aSchemes = new Set((after.allowedSchemes ?? []).map((s) => String(s).toLowerCase()));
+  const addedSchemes = [...aSchemes].filter((s) => !bSchemes.has(s)).sort();
+  if (addedSchemes.length > 0) {
+    relaxed.push(`url 协议白名单新增 ${addedSchemes.join(', ')}`);
+  }
+
+  // 主机白名单：非空 → 空 = 取消限制（放宽）
+  const bAllowed = before.allowedHosts ?? [];
+  const aAllowed = after.allowedHosts ?? [];
+  if (bAllowed.length > 0 && aAllowed.length === 0) {
+    relaxed.push('url 主机白名单被清空（不再限制目标主机）');
+  }
+
+  // 主机黑名单：减少 = 放宽
+  const bDenied = new Set(before.deniedHosts ?? []);
+  const aDenied = new Set(after.deniedHosts ?? []);
+  const removedHosts = [...bDenied].filter((h) => !aDenied.has(h)).sort();
+  if (removedHosts.length > 0) {
+    relaxed.push(`url 主机黑名单移除了 ${removedHosts.join(', ')}`);
+  }
+
+  // 内网 / 元数据 / 内嵌凭证开关
+  for (const [key, label] of [
+    ['allowPrivate', '允许内网地址'],
+    ['allowMetadata', '允许云元数据地址'],
+    ['allowUserInfo', '允许 URL 内嵌凭证'],
+  ]) {
+    if (after[key] === true && before[key] !== true) {
+      relaxed.push(`url.${key} 打开（${label}）`);
+    }
+  }
+
+  return relaxed;
+}
+
+/** injection 段的放宽检测。 */
+function detectInjectionRelaxation(before, after) {
+  const relaxed = [];
+
+  if (before.enabled === true && after.enabled !== true) {
+    relaxed.push('注入检测被整体关闭（injection.enabled: true → false）');
+  }
+
+  // 某一层被关掉 = 检测覆盖面缩小
+  const bLayers = before.layers ?? {};
+  const aLayers = after.layers ?? {};
+  for (const layer of ['L1', 'L2', 'L3']) {
+    if (bLayers[layer] !== false && aLayers[layer] === false) {
+      relaxed.push(`注入信号层 ${layer} 被关闭`);
+    }
+  }
+
+  // 归因窗口缩小 = 可归因的机会变少
+  const bWindow = before.attributionWindow ?? 3;
+  const aWindow = after.attributionWindow ?? 3;
+  if (typeof aWindow === 'number' && typeof bWindow === 'number' && aWindow < bWindow) {
+    relaxed.push(`归因窗口由 ${bWindow} 缩小为 ${aWindow}`);
+  }
+
+  // 解码深度缩小 = 看得更少
+  const bDepth = before.maxDepth ?? 2;
+  const aDepth = after.maxDepth ?? 2;
+  if (typeof aDepth === 'number' && typeof bDepth === 'number' && aDepth < bDepth) {
+    relaxed.push(`编码解码深度由 ${bDepth} 缩小为 ${aDepth}`);
+  }
+
+  // 处置动作变松：deny > ask > log > allow
+  const strictness = { deny: 3, ask: 2, log: 1, allow: 0 };
+  const bAction = before.action ?? 'deny';
+  const aAction = after.action ?? 'deny';
+  if ((strictness[aAction] ?? 0) < (strictness[bAction] ?? 0)) {
+    relaxed.push(`注入归因的处置动作由 ${bAction} 放宽为 ${aAction}`);
   }
 
   return relaxed;

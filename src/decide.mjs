@@ -11,7 +11,10 @@
 import { checkArgs, compileRegex } from './matcher.mjs';
 
 export function decide({ policy, tool, args = {}, workspace }) {
-  const ctx = { workspace, tool };
+  // ctx 里带上策略级 url 段：参数级 url 规则没写到的项从这里继承。
+  // 不带的话策略里的 url.deniedHosts / url.allowedSchemes 会被静默忽略
+  // （v0.2.0 修复，见 matcher.mjs 的 checkUrlValue 注释）。
+  const ctx = { workspace, tool, urlPolicy: policy.url ?? {} };
   const rule = policy.tools?.[tool] ?? null;
   const violations = [];
   const notes = [];

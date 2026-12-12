@@ -1,0 +1,11 @@
+node_modules/
+*.log
+.DS_Store
+coverage/
+out/
+*.report.json
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc

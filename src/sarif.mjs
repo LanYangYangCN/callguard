@@ -10,8 +10,19 @@
  */
 
 export const SARIF_VERSION = '2.1.0';
+
+/**
+ * SARIF schema 引用。
+ *
+ * 用 OASIS **版本固定**的官方地址，而不是 `raw.githubusercontent.com/.../master/...`：
+ * 后者指向**可变分支**，上游一改内容就变了——导出的 SARIF 里带一个
+ * 会漂移的 schema 引用，产物就无法长期复现。
+ *
+ * `$schema` 在 SARIF 里只是**提示**（给编辑器/校验器用），
+ * 不影响 GitHub Code Scanning 消费结果。
+ */
 export const SARIF_SCHEMA =
-  'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json';
+  'https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json';
 
 /** 工具标识（固定值，保证同一版本导出的 SARIF 可 diff）。 */
 const TOOL_NAME = 'callguard';
@@ -136,18 +147,15 @@ export function auditToFindings(rows, opts = {}) {
   for (const row of rows ?? []) {
     const decision = row.decision ?? 'unknown';
 
-    if (decision === 'deny' || decision === 'would_deny' || decision === 'budget_exceeded') {
-      findings.push({
-        ruleId: 'CG-DENY',
-        message: `工具 ${row.tool ?? 'unknown'} 的调用被拒绝：${row.reason ?? '未说明'}`,
-        severity: decision === 'budget_exceeded' ? 'medium' : 'high',
-        artifact: 'callguard://audit',
-        fingerprint: row.fingerprint ?? null,
-        properties: { tool: row.tool ?? null, decision },
-      });
-      continue;
-    }
-
+    // v0.2.0 修复（真 bug）：**归因结论必须先于通用拒绝判定**。
+    //
+    // 代理在注入归因成立时，审计记录里同时有：
+    //   decision: 'deny'（这次调用确实被拦了）
+    //   injection.verdict: 'ATTRIBUTED'（为什么被拦）
+    // 原实现先判 `decision === 'deny'` 并 `continue`，
+    // → 归因成立的记录**全部**被归到通用规则 CG-DENY，
+    //   CG-INJECTION-ATTRIBUTED 这条规则**永远不会被触发**。
+    // 结果：SARIF 里最重要的一条结论（注入真的生效了）被降级成了"普通拒绝"。
     if (row.injection?.verdict === 'ATTRIBUTED') {
       findings.push({
         ruleId: 'CG-INJECTION-ATTRIBUTED',
@@ -160,6 +168,18 @@ export function auditToFindings(rows, opts = {}) {
           verdict: 'ATTRIBUTED',
           matches: row.injection.matches ?? [],
         },
+      });
+      continue;
+    }
+
+    if (decision === 'deny' || decision === 'would_deny' || decision === 'budget_exceeded') {
+      findings.push({
+        ruleId: 'CG-DENY',
+        message: `工具 ${row.tool ?? 'unknown'} 的调用被拒绝：${row.reason ?? '未说明'}`,
+        severity: decision === 'budget_exceeded' ? 'medium' : 'high',
+        artifact: 'callguard://audit',
+        fingerprint: row.fingerprint ?? null,
+        properties: { tool: row.tool ?? null, decision },
       });
       continue;
     }
